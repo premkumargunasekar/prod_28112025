@@ -1,0 +1,67 @@
+---
+- name: Multi-Subnet IPAM + GCP Provisioning (production-ready)
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+  vars_files: []
+  vars:
+    # defaults can be overridden via group_vars, env or -e
+    max_subnets_per_run: 5
+
+  pre_tasks:
+    - name: Fail if subnets variable missing
+      fail:
+        msg: "'subnets' variable missing. Pass -e subnets=@my_subnets.yml"
+      when: subnets is not defined
+
+    - name: Fail if subnets not a list
+      fail:
+        msg: "'subnets' should be a list"
+      when: subnets is not iterable
+
+    - name: Fail if too many subnets requested
+      fail:
+        msg: "Max {{ max_subnets_per_run }} subnets per execution"
+      when: subnets | length > max_subnets_per_run
+
+    - name: Ensure GCP_PROJECT provided
+      fail:
+        msg: "GCP_PROJECT not provided; set env var or -e gcp_project=..."
+      when: gcp_project == ''
+
+    - name: Ensure GCP_SA_FILE provided
+      fail:
+        msg: "GCP_SA_FILE not provided; set env var to path of service account JSON"
+      when: lookup('env','GCP_SA_FILE') == ''
+
+    - name: Ensure GOOGLE_APPLICATION_CREDENTIALS env used
+      set_fact:
+        _setenv: "{{ lookup('env','GCP_SA_FILE') }}"
+      when: lookup('env','GCP_SA_FILE') != ''
+
+  tasks:
+    - name: Read Env.csv
+      read_csv:
+        path: "{{ env_csv }}"
+      register: env_raw
+
+    - set_fact:
+        env_data: "{{ env_raw.list }}"
+
+    - name: Read Subnet.csv
+      read_csv:
+        path: "{{ subnet_csv }}"
+      register: subnet_raw
+
+    - set_fact:
+        subnet_data: "{{ subnet_raw.list }}"
+
+    - name: Process each subnet request using ipam role (serial to reduce race)
+      include_role:
+        name: ipam
+      vars:
+        req: "{{ item }}"
+      loop: "{{ subnets }}"
+      loop_control:
+        loop_var: item
+      serial: 1

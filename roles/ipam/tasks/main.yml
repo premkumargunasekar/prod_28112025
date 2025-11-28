@@ -1,0 +1,130 @@
+---
+# roles/ipam/tasks/main.yml
+# Expects variable 'req' for a single subnet request
+
+- name: Validate input 'req' is a dict
+  fail:
+    msg: "'req' must be a mapping with keys: RegionCode, Env, Solution, VPC, SubnetSize"
+  when: req is not mapping
+
+- name: Validate required fields in req
+  vars:
+    required_fields: ['RegionCode','Env','Solution','VPC','SubnetSize']
+  fail:
+    msg: "Missing required field {{ item }} in subnet request"
+  when: req[item] is not defined or req[item] == ''
+  loop: "{{ required_fields }}"
+
+- name: Normalize region code and env
+  set_fact:
+    req_region: "{{ req.RegionCode | upper }}"
+    req_env: "{{ req.Env | lower }}"
+
+- name: Select matching block from Env.csv
+  set_fact:
+    selected_block: "{{ item.Block }}"
+  loop: "{{ env_data }}"
+  loop_control:
+    loop_var: item
+  when: (item.RegionCode | upper) == req_region and (item.Env | lower) == req_env
+
+- name: Fail if block missing
+  fail:
+    msg: "No block found in Env.csv for Region={{ req.RegionCode }} Env={{ req.Env }}"
+  when: selected_block is not defined
+
+- name: Determine SubnetName base (no number)
+  set_fact:
+    SubnetBase: "{{ req.RegionCode | lower }}-{{ req_env }}-{{ req.Solution | lower }}-snt"
+
+- name: Call CIDR allocator & reserve CIDR (idempotent with file lock)
+  command:
+    argv:
+      - python3
+      - "{{ calc_script }}"
+      - "--block"
+      - "{{ selected_block }}"
+      - "--size"
+      - "{{ req.SubnetSize }}"
+      - "--csv"
+      - "{{ subnet_csv }}"
+      - "--project"
+      - "{{ gcp_project }}"
+      - "--region"
+      - "{{ region_map[req_region] }}"
+      - "--reserve-name"
+      - "{{ SubnetBase }}"
+      - "--reserve-comments"
+      - "{{ req.Comments | default('') }}"
+  register: calc_res
+  changed_when: calc_res.stdout != '' and calc_res.stdout != 'NO_AVAILABLE_SUBNET'
+  no_log: false
+
+- name: Fail if no CIDR available
+  fail:
+    msg: "No available CIDR in block {{ selected_block }}"
+  when: "'NO_AVAILABLE_SUBNET' in calc_res.stdout"
+
+- name: Parse reserved cidr and name
+  set_fact:
+    new_cidr: "{{ (calc_res.stdout.split()[0]) if calc_res.stdout is defined else '' }}"
+    SubnetName: "{{ (calc_res.stdout.split()[1]) if calc_res.stdout is defined and (calc_res.stdout.split()|length>1) else '' }}"
+
+- name: Create subnet in GCP (idempotent)
+  google.cloud.gcp_compute_subnetwork:
+    name: "{{ SubnetName }}"
+    ip_cidr_range: "{{ new_cidr }}"
+    region: "{{ region_map[req_region] }}"
+    network:
+      selfLink: "https://www.googleapis.com/compute/v1/projects/{{ gcp_project }}/global/networks/{{ req.VPC }}"
+    project: "{{ gcp_project }}"
+    auth_kind: serviceaccount
+    service_account_file: "{{ gcp_sa_file }}"
+  register: gcp_result
+  ignore_errors: yes
+  no_log: true
+
+- name: If gcp create failed, log and set status
+  set_fact:
+    gcp_failed_msg: "{{ gcp_result.msg if gcp_result is defined and gcp_result.failed else '' }}"
+  when: gcp_result is defined and gcp_result.failed
+
+- name: Rollback CSV reservation on GCP failure
+  block:
+    - name: Remove last reservation line from CSV (best-effort)
+      shell: |
+        python3 - <<'PY'
+import csv,sys
+path="{{ subnet_csv }}"
+name="{{ SubnetName }}"
+# read and write excluding the first matching line with SubnetName
+out=[]
+found=False
+with open(path,newline='') as fh:
+    reader=list(csv.reader(fh))
+for row in reader:
+    if not found and len(row)>3 and row[3]==name:
+        found=True
+        continue
+    out.append(row)
+with open(path,'w',newline='') as fh:
+    writer=csv.writer(fh)
+    writer.writerows(out)
+PY
+      args:
+        executable: /bin/bash
+      when: gcp_result is defined and gcp_result.failed
+  when: gcp_result is defined and gcp_result.failed
+
+- name: Success message
+  debug:
+    msg: "Created {{ new_cidr }} → {{ SubnetName }}"
+  when: gcp_result is defined and not gcp_result.failed
+
+- name: If created, record success (append audit)
+  lineinfile:
+    path: "/var/log/ipam_provisioning.log"
+    line: "{{ ansible_date_time.iso8601 }} CREATED {{ SubnetName }} {{ new_cidr }} by {{ ansible_user_id }}"
+    create: yes
+    mode: '0640'
+  when: gcp_result is defined and not gcp_result.failed

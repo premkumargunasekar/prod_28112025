@@ -1,0 +1,8 @@
+# Example: pass to the playbook with -e @example_subnets.yml
+subnets:
+  - RegionCode: AO
+    Env: pr
+    Solution: openshift
+    VPC: my-vpc
+    SubnetSize: 24
+    Comments: "Provision for openshift"

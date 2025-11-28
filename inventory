@@ -1,0 +1,2 @@
+localhost ansible_connection=local
+# Example inventory for running on control node. Replace values or use -e to pass variables.

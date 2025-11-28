@@ -1,0 +1,4 @@
+# group_vars/all.yml - secure or default settings
+gcp_project: your-gcp-project-id
+# Do not store SA JSON here. Use CI secrets and set env var GCP_SA_FILE
+gcp_sa_file: /opt/GCP/sa.json

@@ -1,0 +1,13 @@
+---
+# defaults for ipam role
+env_csv: "/opt/GCP/Env.csv"
+subnet_csv: "/opt/GCP/Subnet.csv"
+calc_script: "/opt/GCP/scripts/calc_next_subnet.py"
+gcp_sa_file: "{{ lookup('env','GCP_SA_FILE') | default('/opt/GCP/sa.json', true) }}"
+gcp_project: "{{ lookup('env','GCP_PROJECT') | default('', true) }}"
+max_subnets_per_run: 5
+region_map:
+  AO: asia-south1
+  EU: europe-west1
+  AS: asia-east1
+  NA: us-central1

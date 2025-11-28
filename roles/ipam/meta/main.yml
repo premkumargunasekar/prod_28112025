@@ -1,0 +1,5 @@
+---
+galaxy_info:
+  author: premkumar
+  description: IPAM and GCP subnet provisioning role
+dependencies: []
